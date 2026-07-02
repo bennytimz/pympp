@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.10.0 (2026-07-02)
+
+### Minor Changes
+
+- Add `hint` field to `PaymentError` problem details. `PaymentRequiredError`, `MalformedCredentialError`, and `PaymentMethodUnsupportedError` now include a default hint pointing users to wallet documentation. (by @bensandler-stripe, [#162](https://github.com/tempoxyz/pympp/pull/162))
+
+### Patch Changes
+
+- Fixed MCP payment error detection to support the current MCP SDK's `McpError` shape, where error code and data are nested under an `error` attribute rather than directly on the exception. Added helper functions `_error_code` and `_error_data` to extract these fields from both error shapes. (by @bensandler-stripe, [#162](https://github.com/tempoxyz/pympp/pull/162))
+
 ## 0.9.1 (2026-07-01)
 
 ### Patch Changes
