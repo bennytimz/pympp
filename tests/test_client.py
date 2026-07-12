@@ -214,12 +214,14 @@ class TestPaymentTransport:
         assert retry_request.headers["content-length"] == str(len(body))
 
     @pytest.mark.asyncio
-    async def test_paid_retry_raises_for_streaming_body(self) -> None:
-        """Should raise PaymentError upfront for async generator (streaming) bodies.
+    async def test_paid_retry_raises_for_streaming_body_on_402(self) -> None:
+        """Should raise PaymentError for async generator (streaming) bodies,
+        but only once a 402 actually requires a replay.
 
         Streaming bodies cannot be reliably buffered and replayed: the generator
         may be infinite, already partially consumed, or tied to a one-shot source.
         A descriptive error is better than a silent empty body on the paid retry.
+        Exactly one request should reach the inner transport — no retry attempt.
         """
         from mpp.errors import PaymentError
 
@@ -234,7 +236,6 @@ class TestPaymentTransport:
         inner = MockTransport(
             [
                 httpx.Response(402, headers={"www-authenticate": www_auth}),
-                httpx.Response(200, content=b'{"data": "ok"}'),
             ]
         )
         transport = PaymentTransport(methods=[MockMethod()], inner=inner)
@@ -247,7 +248,32 @@ class TestPaymentTransport:
         with pytest.raises(PaymentError, match="Streaming request bodies"):
             await transport.handle_async_request(request)
 
-        assert len(inner.requests) == 0
+        assert len(inner.requests) == 1
+
+    @pytest.mark.asyncio
+    async def test_streaming_body_passes_through_non_402(self) -> None:
+        """An async-generator body should be sent as-is and the response
+        returned unchanged when the initial dispatch doesn't come back 402.
+
+        Regression for #174: the pre-dispatch rejection added in #166 broke
+        streaming uploads to endpoints that never return 402.
+        """
+        inner = MockTransport([httpx.Response(200, content=b'{"data": "ok"}')])
+        transport = PaymentTransport(methods=[MockMethod()], inner=inner)
+
+        async def async_body_gen():
+            yield b"chunk1"
+            yield b"chunk2"
+
+        request = httpx.Request("POST", "https://example.com", content=async_body_gen())
+        response = await transport.handle_async_request(request)
+
+        assert response.status_code == 200
+        assert len(inner.requests) == 1
+
+        sent_request = inner.requests[0]
+        body = b"".join([chunk async for chunk in sent_request.stream])
+        assert body == b"chunk1chunk2"
 
     @pytest.mark.asyncio
     async def test_emits_client_payment_events(self) -> None:

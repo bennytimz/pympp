@@ -121,26 +121,30 @@ class PaymentTransport(httpx.AsyncBaseTransport):
         # Async-generator bodies (content=async_gen()) produce an AsyncByteStream
         # that is not also a SyncByteStream. They cannot be safely buffered for
         # replay: the generator may be infinite, already partially consumed, or
-        # tied to a one-shot I/O source. Reject early so callers get a clear
-        # message instead of a silent empty body on the paid retry.
-        if isinstance(request.stream, httpx.AsyncByteStream) and not isinstance(
+        # tied to a one-shot I/O source. Send the initial request as-is instead
+        # of rejecting upfront — most requests never hit the 402 retry path, so
+        # only fail once we know a replay would actually be required.
+        is_unbuffered_stream = isinstance(request.stream, httpx.AsyncByteStream) and not isinstance(
             request.stream, httpx.SyncByteStream
-        ):
-            raise PaymentError(
-                "Streaming request bodies (async generators) are not supported "
-                "through the payment retry flow. Use a buffered body "
-                "(bytes, str, files=, or data=) instead."
-            )
+        )
 
-        # Buffer the request body before the first dispatch so it can be replayed
-        # on a paid 402 retry. Handles bytes bodies and multipart/files= bodies.
-        # After aread() the stream is replaced with a replayable ByteStream.
-        await request.aread()
+        if not is_unbuffered_stream:
+            # Buffer the request body before the first dispatch so it can be replayed
+            # on a paid 402 retry. Handles bytes bodies and multipart/files= bodies.
+            # After aread() the stream is replaced with a replayable ByteStream.
+            await request.aread()
 
         response = await self._inner.handle_async_request(request)
 
         if response.status_code != 402:
             return response
+
+        if is_unbuffered_stream:
+            raise PaymentError(
+                "Streaming request bodies (async generators) are not supported "
+                "through the payment retry flow. Use a buffered body "
+                "(bytes, str, files=, or data=) instead."
+            )
 
         await response.aread()
 
